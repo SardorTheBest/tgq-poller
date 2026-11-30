@@ -50,16 +50,27 @@ def say(text, thread=None):
     tg("sendMessage", **f)
 
 
-HELP = ("ZERO HOUR\n/pulse — аналитика, конкуренты и 3 идеи\n/go 1|2|3 — запустить вариант из последнего отчёта\n"
-        "/autopilot <тема> — своя тема\n/status — что идёт\n/cancel — остановить\n"
-        "Бот проверяет сообщения раз в ~5 минут: ответ придёт с задержкой. Видео загружается на YouTube как private; Public ставится вручную.")
+HELP = ("ZERO HOUR\n/pulse — аналитика, конкуренты и 3 идеи\n/go 1|2|3 — вариант из последнего отчёта (спрошу: видео или Short)\n"
+        "/autopilot <тема> — своя тема (спрошу формат)\n/status — что идёт\n/cancel — остановить\n"
+        "Готовое видео придёт на проверку: Принять (загрузка на YouTube как private) или Правки. Public ставится вручную.\n"
+        "Бот проверяет сообщения раз в ~5 минут: ответ приходит с задержкой.")
+
+
+def ask_format(prefix, text, thread):
+    """Ask what to generate; the format letter is appended to the callback prefix."""
+    kb = {"inline_keyboard": [[{"text": "🎬 Длинное видео", "callback_data": prefix + ":L"},
+                                {"text": "📱 Short", "callback_data": prefix + ":S"}]]}
+    f = {"chat_id": CHAT, "text": text, "reply_markup": kb}
+    if thread:
+        f["message_thread_id"] = thread
+    tg("sendMessage", **f)
 
 
 def dispatch(kind, arg, thread):
     st, r = gh(f"/repos/{REPO}/actions/workflows/{WF}/dispatches", "POST",
                {"ref": "main", "inputs": {"kind": kind, "arg": arg, "thread": str(thread or "")}})
     if st == 204:
-        say(f"▶️ Принято: {kind} {arg}".strip() + ". Запуск в GitHub Actions, жду результат здесь.", thread)
+        say(f"▶️ Принято: {kind} {arg.split('|')[0]}".strip() + ". Запускаю на сервере, статус появится через 1–2 минуты.", thread)
     else:
         say(f"❌ Не удалось запустить ({st}): {r.get('error', '')}", thread)
 
@@ -72,9 +83,9 @@ def handle(text, thread):
     elif cmd == "/pulse":
         dispatch("pulse", "", thread)
     elif cmd == "/go" and rest in ("1", "2", "3"):
-        dispatch("go", rest, thread)
+        ask_format(f"go:{rest}", f"Вариант {rest}. Что генерируем?", thread)
     elif cmd == "/autopilot" and rest:
-        dispatch("auto", rest[:300], thread)
+        ask_format("af", f"Тема: {rest[:300]}\nЧто генерируем?", thread)
     elif cmd == "/status":
         st, r = gh(f"/repos/{REPO}/actions/runs?per_page=5")
         runs = [x for x in r.get("workflow_runs", []) if x.get("path", "").endswith(WF)]
@@ -107,14 +118,33 @@ def main():
                 msg = cq.get("message", {})
                 if cq["from"]["id"] in ALLOWED and msg.get("chat", {}).get("id") == CHAT:
                     d, th = cq.get("data", ""), msg.get("message_thread_id")
-                    if d.startswith("go:") and d[3:] in ("1", "2", "3"):
-                        handle(f"/go {d[3:]}", th)
+                    parts = d.split(":")
+                    if parts[0] == "go" and len(parts) == 2 and parts[1] in ("1", "2", "3"):
+                        handle(f"/go {parts[1]}", th)  # report buttons: ask the format now
+                    elif parts[0] == "go" and len(parts) == 3 and parts[1] in ("1", "2", "3") and parts[2] in ("L", "S"):
+                        dispatch("go", f"{parts[1]} {'long' if parts[2] == 'L' else 'short'}", th)
+                    elif parts[0] == "af" and len(parts) == 2 and parts[1] in ("L", "S"):
+                        topic = (msg.get("text") or "").split("\n")[0].removeprefix("Тема:").strip()
+                        if topic:
+                            dispatch("auto", f"{'long' if parts[1] == 'L' else 'short'} {topic}"[:400], th)
+                    elif parts[0] == "ok" and len(d) > 3:
+                        dispatch("publish", d[3:], th)
+                    elif parts[0] == "ed" and len(d) > 3:
+                        f = {"chat_id": CHAT, "text": f"✏️ Правки к {d[3:]}\nОтветьте на это сообщение: что изменить (текст, озвучка, обложка, название...).",
+                             "reply_markup": {"force_reply": True, "selective": True, "input_field_placeholder": "Что поправить?"}}
+                        if th:
+                            f["message_thread_id"] = th
+                        tg("sendMessage", **f)
                 continue
             m = u.get("message")
             if not m or m.get("chat", {}).get("id") != CHAT or m.get("from", {}).get("id") not in ALLOWED:
                 continue
             text, th = (m.get("text") or "").strip(), m.get("message_thread_id")
-            if text.startswith("/"):
+            rt = m.get("reply_to_message") or {}
+            if rt.get("from", {}).get("is_bot") and (rt.get("text") or "").startswith("✏️ Правки к ") and text:
+                slug = rt["text"].split("\n")[0].removeprefix("✏️ Правки к ").strip()
+                dispatch("edit", f"{slug}|{text}"[:600], th)
+            elif text.startswith("/"):
                 handle(text, th)
             elif text in ("1", "2", "3"):
                 handle(f"/go {text}", th)
