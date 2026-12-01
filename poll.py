@@ -80,7 +80,8 @@ def dispatch(kind, arg, thread):
 
 
 def handle(text, thread):
-    cmd, _, rest = text.strip().partition(" ")
+    bits = text.strip().split(None, 1)
+    cmd, rest = (bits[0] if bits else ""), (bits[1] if len(bits) > 1 else "")
     cmd, rest = cmd.split("@")[0].lower(), rest.strip()
     if cmd in ("/start", "/help"):
         say(HELP, thread)
@@ -89,7 +90,7 @@ def handle(text, thread):
     elif cmd == "/go" and rest in ("1", "2", "3"):
         ask_format(f"go:{rest}", f"Вариант {rest}. Что генерируем?", thread)
     elif cmd == "/autopilot" and rest:
-        ask_format("af", f"Тема: {rest[:300]}\nЧто генерируем?", thread)
+        ask_format("af", f"Тема: {rest[:3000]}\n\n— Что генерируем?", thread)
     elif cmd == "/status":
         st, r = gh(f"/repos/{REPO}/actions/runs?per_page=5")
         runs = [x for x in r.get("workflow_runs", []) if x.get("path", "").endswith(WF)]
@@ -124,9 +125,10 @@ def process(ups):
                     elif parts[0] == "go" and len(parts) == 3 and parts[1] in ("1", "2", "3") and parts[2] in ("L", "S"):
                         dispatch("go", f"{parts[1]} {'long' if parts[2] == 'L' else 'short'}", th)
                     elif parts[0] == "af" and len(parts) == 2 and parts[1] in ("L", "S"):
-                        topic = (msg.get("text") or "").split("\n")[0].removeprefix("Тема:").strip()
+                        body = (msg.get("text") or "").removeprefix("Тема:")
+                        topic = body.rsplit("— Что генерируем?", 1)[0].strip()
                         if topic:
-                            dispatch("auto", f"{'long' if parts[1] == 'L' else 'short'} {topic}"[:400], th)
+                            dispatch("auto", f"{'long' if parts[1] == 'L' else 'short'} {topic}"[:3500], th)
                     elif parts[0] == "ok" and len(d) > 3:
                         dispatch("publish", d[3:], th)
                     elif parts[0] == "ed" and len(d) > 3:
