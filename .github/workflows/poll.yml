@@ -1,23 +1,32 @@
 name: poll
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/5 * * * *"   # safety net: restarts the loop if it ever stops
   workflow_dispatch:
 concurrency:
   group: poll
   cancel-in-progress: false
+permissions:
+  actions: write
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 345
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: python poll.py
+      - name: Long-poll Telegram (~5h40m)
+        run: python poll.py
         env:
+          LOOP_SECONDS: "20400"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TG_ALLOWED_USERS: ${{ secrets.TG_ALLOWED_USERS }}
           GH_PAT: ${{ secrets.GH_PAT }}
           TARGET_REPO: ${{ secrets.TARGET_REPO }}
+      - name: Start the next loop
+        if: ${{ always() }}
+        run: gh workflow run poll.yml --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

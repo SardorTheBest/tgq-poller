@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -24,9 +25,12 @@ def tg(method, **f):
     req = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/{method}", data=json.dumps(f).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
-        return json.load(urllib.request.urlopen(req, timeout=30))
+        return json.load(urllib.request.urlopen(req, timeout=75))
     except urllib.error.HTTPError as e:
         print("tg error", method, e.code, e.read()[:200])
+        return {"ok": False, "result": []}
+    except Exception as e:  # network blip or long-poll timeout
+        print("tg net error", method, e)
         return {"ok": False, "result": []}
 
 
@@ -105,11 +109,7 @@ def handle(text, thread):
         say("Не понял. /help", thread)
 
 
-def main():
-    res = tg("getUpdates", timeout=0, allowed_updates=["message", "callback_query"])
-    ups = res.get("result", [])
-    if not ups:
-        return
+def process(ups):
     for u in ups:
         try:
             if "callback_query" in u:
@@ -150,7 +150,29 @@ def main():
                 handle(f"/go {text}", th)
         except Exception as e:
             print("update error", e)
-    tg("getUpdates", offset=max(u["update_id"] for u in ups) + 1, timeout=0)
+
+
+def main():
+    """Long-poll Telegram for LOOP_SECONDS (answers within seconds), then exit; the workflow restarts itself.
+    LOOP_SECONDS=0 -> single pass (old behaviour)."""
+    loop = int(os.environ.get("LOOP_SECONDS", "0"))
+    end = time.time() + loop
+    offset = None
+    while True:
+        wait = 0 if not loop else int(max(0, min(50, end - time.time())))
+        f = {"timeout": wait, "allowed_updates": ["message", "callback_query"]}
+        if offset is not None:
+            f["offset"] = offset
+        res = tg("getUpdates", **f)
+        ups = res.get("result", [])
+        if ups:
+            offset = max(u["update_id"] for u in ups) + 1
+            process(ups)
+            tg("getUpdates", offset=offset, timeout=0)  # confirm before any restart
+        if not loop or time.time() >= end:
+            return
+        if not res.get("ok", True):
+            time.sleep(5)
 
 
 if __name__ == "__main__":
