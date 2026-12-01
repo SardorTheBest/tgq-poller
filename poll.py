@@ -70,12 +70,30 @@ def ask_format(prefix, text, thread):
     tg("sendMessage", **f)
 
 
+RECENT: dict = {}  # (kind, arg) -> time of last dispatch; the loop process lives hours, so this catches double presses
+DEDUP_SECONDS = 600
+
+
+def lock_buttons(msg):
+    """Remove the inline keyboard so the same button cannot be pressed twice."""
+    if msg.get("message_id"):
+        tg("editMessageReplyMarkup", chat_id=CHAT, message_id=msg["message_id"], reply_markup={"inline_keyboard": []})
+
+
 def dispatch(kind, arg, thread):
+    now = time.time()
+    for k in [k for k, t in RECENT.items() if now - t > DEDUP_SECONDS]:
+        del RECENT[k]
+    if (kind, arg) in RECENT:
+        say(f"⏳ Это уже запущено ({kind}), повторно не запускаю.", thread)
+        return
+    RECENT[(kind, arg)] = now
     st, r = gh(f"/repos/{REPO}/actions/workflows/{WF}/dispatches", "POST",
                {"ref": "main", "inputs": {"kind": kind, "arg": arg, "thread": str(thread or "")}})
     if st == 204:
         say(f"▶️ Принято: {kind} {arg.split('|')[0]}".strip() + ". Запускаю на сервере, статус появится через 1–2 минуты.", thread)
     else:
+        RECENT.pop((kind, arg), None)  # allow a retry
         say(f"❌ Не удалось запустить ({st}): {r.get('error', '')}", thread)
 
 
@@ -123,15 +141,19 @@ def process(ups):
                     if parts[0] == "go" and len(parts) == 2 and parts[1] in ("1", "2", "3"):
                         handle(f"/go {parts[1]}", th)  # report buttons: ask the format now
                     elif parts[0] == "go" and len(parts) == 3 and parts[1] in ("1", "2", "3") and parts[2] in ("L", "S"):
+                        lock_buttons(msg)
                         dispatch("go", f"{parts[1]} {'long' if parts[2] == 'L' else 'short'}", th)
                     elif parts[0] == "af" and len(parts) == 2 and parts[1] in ("L", "S"):
                         body = (msg.get("text") or "").removeprefix("Тема:")
                         topic = body.rsplit("— Что генерируем?", 1)[0].strip()
                         if topic:
+                            lock_buttons(msg)
                             dispatch("auto", f"{'long' if parts[1] == 'L' else 'short'} {topic}"[:3500], th)
                     elif parts[0] == "ok" and len(d) > 3:
+                        lock_buttons(msg)
                         dispatch("publish", d[3:], th)
                     elif parts[0] == "ed" and len(d) > 3:
+                        lock_buttons(msg)
                         f = {"chat_id": CHAT, "text": f"✏️ Правки к {d[3:]}\nОтветьте на это сообщение: что изменить (текст, озвучка, обложка, название...).",
                              "reply_markup": {"force_reply": True, "selective": True, "input_field_placeholder": "Что поправить?"}}
                         if th:
